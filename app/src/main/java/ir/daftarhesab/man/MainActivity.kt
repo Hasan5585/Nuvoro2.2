@@ -986,7 +986,7 @@ class MainActivity : Activity() {
     private var editingCard:Long?=null
     private val bankBins=("603799=ملی;589210=سپه;627381=سپه;636949=سپه;639370=سپه;639599=سپه;505801=سپه;627648=توسعه صادرات;207177=توسعه صادرات;627961=صنعت و معدن;603770=کشاورزی;639217=کشاورزی;628023=مسکن;627760=پست بانک;502908=توسعه تعاون;"+
         "627412=اقتصاد نوین;622106=پارسیان;639194=پارسیان;627884=پارسیان;502229=پاسارگاد;639347=پاسارگاد;627488=کارآفرین;502910=کارآفرین;621986=سامان;639346=سینا;639607=سرمایه;636214=آینده;502806=شهر;504706=شهر;502938=دی;603769=صادرات;"+
-        "610433=ملت;991975=ملت;627353=تجارت;585983=تجارت;589463=رفاه;505416=گردشگری;505785=ایران زمین;606373=مهر ایران;504172=رسالت;585947=خاورمیانه")
+        "610433=ملت;991975=ملت;627353=تجارت;585983=تجارت;589463=رفاه;505416=گردشگری;505785=ایران زمین;606373=مهر ایران;504172=بانک قرض الحسنه رسالت;585947=خاورمیانه")
         .split(";").associate { it.substringBefore("=") to it.substringAfter("=") }
     private fun bankOfCard(number:String)=bankBins[normalizeDigits(number).filter { it.isDigit() }.take(6)]
     // colours close to each bank's cards (not official artwork); dark enough for white text
@@ -1035,7 +1035,7 @@ class MainActivity : Activity() {
                 textSize=13f; setTextColor(Color.WHITE); setPadding(0,10,0,0)
             })
             val bottom=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL; setPadding(0,17,0,0) }
-            bottom.addView(TextView(this).apply { text=c.cardName.ifBlank { tr("کارت بانکی","Bank card") }; textSize=12f; setTextColor(0xFFD5E2EE.toInt()) },LinearLayout.LayoutParams(0,-2,1f))
+            bottom.addView(TextView(this).apply { text=if(c.cardName.isBlank()) tr("نام صاحب کارت ثبت نشده","Card holder not set") else "${tr("صاحب کارت","Card holder")}: ${c.cardName}"; textSize=12f; setTextColor(0xFFD5E2EE.toInt()) },LinearLayout.LayoutParams(0,-2,1f))
             bottom.addView(TextView(this).apply { text="NUVORO"; textSize=11f; typeface=Typeface.DEFAULT_BOLD; setTextColor(GREEN) })
             panel.addView(bottom)
             listOf(tr("شبا","IBAN") to c.iban,tr("حساب","Account") to c.accountNumber).filter { it.second.isNotBlank() }.forEach { (caption,value) ->
@@ -1120,6 +1120,22 @@ class MainActivity : Activity() {
         return null
     }
 
+    // Only accept a holder name when OCR finds an explicit holder/name label.
+    // This avoids mistaking a bank name, slogan, or unrelated text for a person's name.
+    private fun extractCardHolder(ocrText:String):String? {
+        val lines=ocrText.replace('：', ':').lines().map { it.trim() }.filter { it.isNotBlank() }
+        val labels=listOf("نام صاحب کارت","نام دارنده کارت","صاحب کارت","دارنده کارت","card holder","cardholder","cardholder name")
+        for(line in lines) {
+            val lower=line.lowercase(Locale.ROOT)
+            val label=labels.firstOrNull { lower.contains(it.lowercase(Locale.ROOT)) } ?: continue
+            val labelIndex=line.indexOf(label, ignoreCase=true)
+            val after= if(line.contains(':')) line.substringAfter(':').trim() else if(labelIndex>=0) line.substring(labelIndex+label.length).trim() else ""
+            val candidate=after.trim('-', '–', ':', ' ')
+            if(candidate.length>=4 && candidate.any { it.isLetter() } && candidate.none { it.isDigit() }) return candidate
+        }
+        return null
+    }
+
     private fun readCardWithOcr(uri:Uri) {
         try {
             val image=InputImage.fromFilePath(this,uri)
@@ -1129,7 +1145,12 @@ class MainActivity : Activity() {
                 val cardNumber=extractCardNumber(result.text)
                 val iban=extractIranIban(result.text)
                 val expiry=extractExpiry(result.text)
-                if(cardNumber!=null) vals[2]=cardNumber
+                val holder=extractCardHolder(result.text)
+                if(cardNumber!=null) {
+                    vals[2]=cardNumber
+                    bankOfCard(cardNumber)?.let { vals[0]=it }
+                }
+                if(holder!=null) vals[1]=holder
                 if(iban!=null) vals[3]=iban
                 if(expiry!=null) cardExtra[0]=expiry
                 pendingBankCardPhoto=uri
@@ -1138,7 +1159,9 @@ class MainActivity : Activity() {
                 val detected=listOfNotNull(
                     cardNumber?.let { tr("شماره کارت","Card number") },
                     iban?.let { tr("شماره شبا","IBAN") },
-                    expiry?.let { tr("تاریخ انقضا","Expiry date") }
+                    expiry?.let { tr("تاریخ انقضا","Expiry date") },
+                    holder?.let { tr("نام صاحب کارت","Card holder") },
+                    cardNumber?.let { bankOfCard(it) }?.let { tr("نام بانک","Bank name") }
                 )
                 toast(if(detected.isNotEmpty()) tr("تشخیص داده شد: ${detected.joinToString("، ")}؛ لطفاً اطلاعات را بررسی کنید.","Detected: ${detected.joinToString(", ")}. Please verify the fields.") else tr("اطلاعات قابل‌اعتماد شناسایی نشد؛ لطفاً دستی وارد کنید.","No reliable card details detected. Please enter them manually."))
             }.addOnFailureListener { toast(tr("خواندن تصویر ناموفق بود. اطلاعات را دستی وارد کنید.","Could not read image. Enter details manually.")) }.addOnCompleteListener { recognizer.close() }
@@ -1155,7 +1178,7 @@ class MainActivity : Activity() {
         val account=field(tr("شماره حساب (اختیاری)","Account number (optional)")).apply { setText(values[4]) }
         number.onText { value ->
             val found=bankOfCard(value)
-            if(found!=null && (bank.text.isBlank() || bank.text.toString() in bankBins.values)) bank.setText(found)
+            if(found!=null && bank.text.toString()!=found) bank.setText(found)
         }
         val scan=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
         scan.addView(btn("◎  ${tr("عکس‌برداری","Camera")}") { beginCardCamera(bank,name,number,iban,account) },LinearLayout.LayoutParams(0,-2,1f))
@@ -1166,8 +1189,10 @@ class MainActivity : Activity() {
         val expiry=keep(field(tr("تاریخ انقضا (ماه/سال)","Expiry (MM/YY)")),0)
         body.addView(expiry); body.addView(space())
         body.addView(btn(if(editingCard!=null) tr("ذخیره تغییرات","Save changes") else tr("ذخیره کارت","Save card")) { val digits=number.text.toString().filter{it.isDigit()}; if(bank.text.isBlank() || digits.length!=16) toast(tr("نام بانک و شماره کارت ۱۶ رقمی معتبر لازم است.","Enter a bank name and valid 16-digit card number.")) else { val photo=pendingBankCardPhoto?.toString(); val eId=editingCard
-                if(eId!=null) store.updateBankCard(eId,bank.text.toString().trim(),name.text.toString().trim(),digits,iban.text.toString().trim(),account.text.toString().trim(),photo,expiry.text.toString().trim())
-                else store.addBankCard(bank.text.toString().trim(),name.text.toString().trim(),digits,iban.text.toString().trim(),account.text.toString().trim(),photo,expiry.text.toString().trim())
+                val detectedBank=bankOfCard(digits)
+                val finalBank=detectedBank ?: bank.text.toString().trim()
+                if(eId!=null) store.updateBankCard(eId,finalBank,name.text.toString().trim(),digits,iban.text.toString().trim(),account.text.toString().trim(),photo,expiry.text.toString().trim())
+                else store.addBankCard(finalBank,name.text.toString().trim(),digits,iban.text.toString().trim(),account.text.toString().trim(),photo,expiry.text.toString().trim())
                 editingCard=null; cardExtra.fill(""); autoBackup(); pendingBankCardPhoto=null; bankDraft=arrayOf("","","","",""); showBankCards() } })
         render(root)
     }
